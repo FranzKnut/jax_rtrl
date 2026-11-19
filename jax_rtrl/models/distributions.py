@@ -170,6 +170,7 @@ class NormalTanh(LocScaleHead, distrax.Transformed):
     """A Normal distribution followed by a Tanh transformation."""
     
     eps: float = 1e-6  # Small constant to avoid numerical issues
+    num_quadrature_points: int = 32  # Gauss-Hermite nodes for the entropy
 
     def __getattr__(self, name):
         if name == "__setstate__":
@@ -190,8 +191,24 @@ class NormalTanh(LocScaleHead, distrax.Transformed):
         return self.bijector.forward(sample)
 
     def entropy(self) -> jax.Array:
-        print("WARNING: Using base distribution's entropy in place of the true one!")
-        return self.distribution.entropy()
+        """
+        Entropy of the squashed Normal, per action dimension.
+
+        Notes
+        -----
+        Uses ``H[tanh(x)] = H[x] + E[log(1 - tanh(x)^2)]`` with ``x ~ N(loc, scale)``.
+        Brax estimates the expectation from a single sample; Gauss-Hermite quadrature
+        computes it deterministically, without a seed. With 32 nodes it's accurate to
+        about 0.005 for ``scale <= 3``; wider distributions lose accuracy.
+        The correction is negative and grows with saturation, so a large scale
+        isn't rewarded once tanh squashes it.
+        """
+        nodes, weights = np.polynomial.hermite.hermgauss(self.num_quadrature_points)
+        loc, scale = self._normal.loc[..., None], self._normal.scale[..., None]
+        x = loc + np.sqrt(2.0) * scale * nodes.astype(loc.dtype)
+        log_det = self.bijector.forward_log_det_jacobian(x)
+        expected_log_det = jnp.sum(log_det * weights.astype(loc.dtype), axis=-1) / np.sqrt(np.pi)
+        return self._normal.entropy() + expected_log_det
 
     def variance(self) -> jax.Array:
         print("WARNING: Using base distribution's variance in place of the true one!")
@@ -266,6 +283,11 @@ class Scaled(DistributionHead, distrax.Transformed):
     def variance(self) -> jax.Array:
         """Base variance times the squared scale."""
         return self.bijector.scale**2 * self.distribution.variance()
+
+    def entropy(self) -> jax.Array:
+        """Base entropy plus the log of the affine scale."""
+        # distrax's Transformed.entropy can't broadcast per-element affine params
+        return self.distribution.entropy() + jnp.log(jnp.abs(self.bijector.scale))
 
 
 class ScaledNormal(Scaled):

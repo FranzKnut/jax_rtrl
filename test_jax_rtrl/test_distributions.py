@@ -76,6 +76,17 @@ class TestDistributionHeads(unittest.TestCase):
             dist.variance(), 16.0 * dist.distribution.variance(), rtol=1e-5
         )
 
+    def test_normal_tanh_entropy_includes_squashing(self):
+        """Protects NormalTanh.entropy against falling back to the unsquashed Normal entropy."""
+        loc = jnp.array([0.0, 0.0, 1.5, 3.0])
+        scale = jnp.array([0.05, 0.5, 0.3, 2.0])
+        dist = distributions.NormalTanh(loc, scale)
+        # Sample before the tanh, where float32 doesn't saturate
+        x = dist.distribution.sample(seed=jax.random.key(0), sample_shape=(200_000,))
+        log_det = distrax.Tanh().forward_log_det_jacobian(x)
+        monte_carlo = dist.distribution.entropy() + jnp.mean(log_det, axis=0)
+        np.testing.assert_allclose(dist.entropy(), monte_carlo, atol=0.02)
+
 
 class TestDiscreteHeads(unittest.TestCase):
     """Unimix, tuple event shapes and KL for Categorical and Bernoulli."""
