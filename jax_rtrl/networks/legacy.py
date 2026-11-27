@@ -30,7 +30,7 @@ from jax_rtrl.networks.actor_critic import MODEL_FORMAT, ActorCriticConfig
 from jax_rtrl.networks.autoencoders import AutoencoderConfig, ConvConfig
 from jax_rtrl.networks.policies import PolicyConfig, _from_legacy_dict
 from jax_rtrl.models.seq_models import RNNEnsembleConfig
-from jax_rtrl.util.checkpointing import restore_config, restore_remote
+from jax_rtrl.util.checkpointing import restore_config, restore_normalization, restore_remote
 
 CONS_STATE_KEYS = {"omega", "reg_strength", "theta_ref"}
 
@@ -52,6 +52,9 @@ class RestoredActorCritic:
         Format the checkpoint was saved in, see the module docstring.
     hparams : dict
         The full saved ``hparams.json``.
+    normalization : dict or None
+        Input normalization statistics ``{part: {field: array}}`` (see
+        `jax_rtrl.util.checkpointing.save_normalization`), None if the checkpoint has none.
     """
 
     variables: dict
@@ -59,6 +62,7 @@ class RestoredActorCritic:
     cons_state: WeightConsolidationState | None
     source_format: str
     hparams: dict
+    normalization: dict | None = None
 
 
 def detect_format(hparams: dict) -> str:
@@ -252,7 +256,7 @@ def restore_actor_critic(path: str, with_decoder: bool = False) -> RestoredActor
     Returns
     -------
     RestoredActorCritic
-        Variables, architecture and consolidation state.
+        Variables, architecture, consolidation state and normalization statistics.
 
     Raises
     ------
@@ -269,10 +273,11 @@ def restore_actor_critic(path: str, with_decoder: bool = False) -> RestoredActor
             f"{path} is a classic PPO (ActorCriticRNN) checkpoint, which can't be converted to RNNActorCritic."
         )
     params, cons_state = _split_cons_state(_restore_raw(path))
+    normalization = restore_normalization(path)
 
     if fmt == "pretrain":
         variables, cons, config = _convert_pretrain(params, cons_state, hparams, with_decoder)
-        return RestoredActorCritic(variables, config, cons, fmt, hparams)
+        return RestoredActorCritic(variables, config, cons, fmt, hparams, normalization)
 
     if fmt == MODEL_FORMAT:
         config = ActorCriticConfig.from_dict(hparams["actor_critic_config"])
@@ -283,7 +288,9 @@ def restore_actor_critic(path: str, with_decoder: bool = False) -> RestoredActor
     else:  # ppo_ensemble
         config = _ppo_ensemble_config(hparams)
         convert = _strip_cell
-    return RestoredActorCritic(convert(params), config, _map_cons_state(cons_state, convert), fmt, hparams)
+    return RestoredActorCritic(
+        convert(params), config, _map_cons_state(cons_state, convert), fmt, hparams, normalization
+    )
 
 
 def actor_variables(restored: RestoredActorCritic) -> dict:

@@ -5,6 +5,7 @@ from dataclasses import asdict
 import os
 from typing import Callable
 import jax
+import numpy as np
 from jaxtyping import PyTree
 from orbax import checkpoint
 from simple_parsing import Serializable
@@ -141,6 +142,42 @@ def save_config(path, hparams: dict | Serializable):
             hparams = asdict(hparams)
     with open(hparams_file_path, "w") as f:
         json.dump(hparams, f, default=str)
+
+
+NORMALIZATION_FILE = "normalization.npz"
+
+
+def save_normalization(path: str, stats: dict[str, dict[str, np.ndarray]] | None):
+    """Save input normalization statistics next to a checkpoint.
+
+    Parameters
+    ----------
+    path : str
+        Checkpoint directory.
+    stats : dict or None
+        ``{part: {field: array}}``, e.g. ``{"obs": {"mean": ..., "count": ...}}``. An empty or
+        None value removes a stale file, so the checkpoint doesn't pick up another run's statistics.
+    """
+    file = os.path.join(os.path.abspath(path), NORMALIZATION_FILE)
+    if not stats:
+        if os.path.exists(file):
+            os.remove(file)
+        return
+    os.makedirs(os.path.dirname(file), exist_ok=True)
+    np.savez(file, **{f"{part}.{field}": np.asarray(v) for part, d in stats.items() for field, v in d.items()})
+
+
+def restore_normalization(path: str) -> dict[str, dict[str, np.ndarray]] | None:
+    """Load the statistics saved by `save_normalization`, or None if the checkpoint has none."""
+    file = os.path.join(os.path.abspath(path), NORMALIZATION_FILE)
+    if not os.path.exists(file):
+        return None
+    stats = {}
+    with np.load(file) as data:
+        for key in data.files:
+            part, field = key.split(".", 1)
+            stats.setdefault(part, {})[field] = data[key]
+    return stats
 
 
 def checkpointing(
