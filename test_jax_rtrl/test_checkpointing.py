@@ -9,7 +9,7 @@ from orbax import checkpoint
 
 from jax_rtrl.models.consolidation import WeightConsolidationState, init_weight_consolidation_state
 from jax_rtrl.networks.policies import PolicyConfig, PolicyRNN, restore_policy_from_ckpt
-from jax_rtrl.util.checkpointing import save_config
+from jax_rtrl.util.checkpointing import restore_params, save_config
 
 A_DIM = 2
 X = jnp.zeros(3)
@@ -35,7 +35,7 @@ def test_restore_policy_critic_and_cons_state(tmp_path):
     hparams = {
         "policy_config": PolicyConfig().to_dict(),
         "critic_config": PolicyConfig().to_dict(),
-        "train_critic": True,
+        "train_critic": "Q",
         "cons_config": {"cons_type": "si", "decay": 0.95},
     }
     _save(str(tmp_path), (params, init_weight_consolidation_state(params)), hparams)
@@ -62,3 +62,14 @@ def test_restore_params_only_ignores_cons_config(tmp_path):
 
     assert cons_state is None
     jax.tree.map(np.testing.assert_array_equal, policy.variables, policy_params)
+
+
+def test_restore_params_without_target_uses_current_sharding(tmp_path):
+    """A target-less restore falls back when saved-device metadata is unavailable."""
+    params = {"weight": jax.device_put(jnp.arange(3), jax.devices("cpu")[0])}
+    _save(str(tmp_path), params, {})
+
+    restored = restore_params(str(tmp_path))
+
+    np.testing.assert_array_equal(restored["weight"], params["weight"])
+    assert jax.local_devices()[0] in restored["weight"].devices()

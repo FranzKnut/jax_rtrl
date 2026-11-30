@@ -236,7 +236,11 @@ class Beta(DistributionHead, distrax.Beta):
     def from_params(cls, x, out_size, **_):
         """Map both halves of `x` to concentrations above one."""
         # Concentrations > 1 keep the density unimodal, so `mode` is defined
-        alpha, beta = jnp.split(jax.nn.softplus(x) + 1.0, 2, axis=-1)
+        one = jnp.asarray(1.0, dtype=x.dtype)
+        min_concentration = one + jnp.asarray(jnp.finfo(x.dtype).eps, dtype=x.dtype)
+        alpha, beta = jnp.split(
+            jax.nn.softplus(x) + min_concentration, 2, axis=-1
+        )
         return cls(alpha, beta)
 
 

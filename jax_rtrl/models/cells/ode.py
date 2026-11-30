@@ -225,7 +225,13 @@ class OnlineODECell(ODECell):
     def online_gradient(jp, jx, df_dy, plasticity="rflo"):
         """Compute RTRL gradient."""
         if plasticity in ["rtrl", "snap0"]:
-            grads_p = jax.tree.map(lambda t: df_dy @ t, jp)
+            def contract_trace(trace):
+                param_shape = trace.shape[df_dy.ndim :]
+                trace = trace.reshape(trace.shape[: df_dy.ndim] + (-1,))
+                grad = jnp.einsum("...h,...hp->...p", df_dy, trace)
+                return grad.reshape(grad.shape[:-1] + param_shape)
+
+            grads_p = jax.tree.map(contract_trace, jp)
         else:
             grads_p = jax.tree.map(lambda t: (df_dy.T * t.T).T, jp)
         if len(df_dy.shape) > 1:
@@ -277,19 +283,17 @@ def rtrl(cell, carry, params, x, ode):
     # immediate jacobian (this step)
     df_dw, df_dh, df_dx = jax.jacrev(ode, argnums=[0, 1, 2])(params, h, x)
 
-    # dh/dh = d(h + f(h) * dt)/dh = I + df/dh * dt
-    dh_dh = df_dh * cell.dt + jnp.identity(cell.num_units)
+    # Propagate the previous trace through the ODE contribution; the identity
+    # path is added separately, matching the Euler update h + dt * f(h, x).
+    comm = jax.tree.map(lambda p: jnp.einsum("ij,j...->i...", df_dh, p), jp)
+    comm_x = jnp.matmul(df_dh, jx)
 
-    # jacobian trace (previous step * dh_h)
-    comm = jax.tree.map(lambda p: jnp.matmul(dh_dh, p), jp)
-    comm_x = jnp.matmul(dh_dh, jx)
-
-    def rtrl_step(rec, dh):
-        return rec + dh * cell.dt
+    def rtrl_step(rec, rec_ode, dh):
+        return rec + (rec_ode + dh) * cell.dt
 
     # Update dh_dw approximation
-    dh_dw = jax.tree.map(rtrl_step, comm, df_dw)
+    dh_dw = jax.tree.map(rtrl_step, jp, comm, df_dw)
 
     # Update dh_dx approximation
-    dh_dx = jax.tree.map(rtrl_step, comm_x, df_dx)
+    dh_dx = jax.tree.map(rtrl_step, jx, comm_x, df_dx)
     return dh_dw, dh_dx

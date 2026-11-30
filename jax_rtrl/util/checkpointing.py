@@ -79,9 +79,22 @@ def restore_params(path: str, tree: PyTree = None) -> PyTree | None:
     path = os.path.abspath(path)
     orbax_path = os.path.join(path, "ckpt")
 
-    checkpointer = checkpoint.StandardCheckpointer()
     try:
-        params = checkpointer.restore(orbax_path, tree, strict=True)
+        if tree is None:
+            checkpointer = checkpoint.Checkpointer(
+                checkpoint.StandardCheckpointHandler()
+            )
+            restore_args = checkpoint.args.StandardRestore(
+                item=None,
+                strict=True,
+                fallback_sharding=jax.sharding.SingleDeviceSharding(
+                    jax.local_devices()[0]
+                ),
+            )
+            params = checkpointer.restore(orbax_path, args=restore_args)
+        else:
+            checkpointer = checkpoint.StandardCheckpointer()
+            params = checkpointer.restore(orbax_path, tree, strict=True)
     except FileNotFoundError:
         print(f"Checkpoint not found at {orbax_path}. Returning None.")
         params = None
