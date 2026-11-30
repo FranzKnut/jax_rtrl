@@ -123,7 +123,11 @@ class LRUCell(nn.Module):
 
         # The associative scan returns the contribution from the input sequence.
         # Add the incoming carry so sequence and stepwise execution match.
-        hidden_states = hidden_states + Lambda_prefix * h_tminus1
+        carry_in = Lambda_prefix * h_tminus1
+        if resets is not None:
+            # Drop the incoming carry from the first reset onwards
+            carry_in = jnp.where((jnp.cumsum(resets) > 0)[:, None], 0, carry_in)
+        hidden_states = hidden_states + carry_in
         return hidden_states[-1], hidden_states if _is_sequence else hidden_states[-1]
 
     def _to_lambda(self, x):
