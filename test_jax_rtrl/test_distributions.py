@@ -76,6 +76,17 @@ class TestDistributionHeads(unittest.TestCase):
             dist.variance(), 16.0 * dist.distribution.variance(), rtol=1e-5
         )
 
+    def test_beta_modes_are_finite_for_saturated_negative_parameters(self):
+        """Protects Beta heads from concentrations rounding down to one."""
+        x = jnp.full((2, 2 * OUT_SIZE), -100.0)
+        beta = distributions.Beta.from_params(x, OUT_SIZE)
+        scaled_beta = distributions.ScaledBeta.from_params(
+            x, OUT_SIZE, loc_bounds=2.0
+        )
+
+        self.assertTrue(jnp.all(jnp.isfinite(beta.mode())))
+        self.assertTrue(jnp.all(jnp.isfinite(scaled_beta.mode())))
+
     def test_normal_tanh_entropy_includes_squashing(self):
         """Protects NormalTanh.entropy against falling back to the unsquashed Normal entropy."""
         loc = jnp.array([0.0, 0.0, 1.5, 3.0])
