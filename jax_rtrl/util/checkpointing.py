@@ -3,6 +3,9 @@
 import json
 from dataclasses import asdict
 import os
+import shutil
+import tempfile
+import time
 from typing import Callable
 import jax
 import numpy as np
@@ -42,6 +45,133 @@ def restore_remote(artifact_id: str, force_download=False) -> str:
     if not os.path.exists(restore_path):
         raise FileNotFoundError(f"Checkpoint not found: {restore_path}")
     return restore_path
+
+
+# Root of all local checkpoints written by training runs, see `run_ckpt_path`
+ARTIFACTS_DIR = "artifacts"
+# Prefix of the temporary checkpoint directories made by `run_ckpt_path`
+TEMP_PREFIX = "tmp_"
+_LOCAL_RUN_ID = None
+
+
+def run_id(logger=None) -> str:
+    """Return the run id of ``logger``, or one unique to this process if it has none.
+
+    Parameters
+    ----------
+    logger : DummyLogger, optional
+        Logger of the run. Loggers without a run (``run_id`` missing, empty or
+        ``"dummy"``) get ``local-<time>-<pid>``, the same for the whole process.
+
+    Returns
+    -------
+    str
+        Id that names the run's checkpoint directory and model artifacts.
+    """
+    global _LOCAL_RUN_ID
+    rid = getattr(logger, "run_id", None) if logger is not None else None
+    if rid and rid != "dummy":
+        return str(rid)
+    if _LOCAL_RUN_ID is None:
+        _LOCAL_RUN_ID = f"local-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    return _LOCAL_RUN_ID
+
+
+def _clean_name(name: str | None) -> str:
+    return str(name).replace("/", "-").replace(":", "-") if name else "default"
+
+
+def run_ckpt_path(
+    kind: str,
+    env_name: str | None,
+    logger=None,
+    ckpt_path: str | None = None,
+    temporary: bool = False,
+) -> str:
+    """Choose the checkpoint directory of a training run.
+
+    All trainers use this, so that parallel sweep runs never share a directory:
+
+    - ``ckpt_path`` given: used as is. ``wandb:`` artifacts are downloaded first,
+      see `restore_remote`.
+    - Otherwise ``artifacts/<kind>/<env_name>/<run_id>/``.
+    - With ``temporary``, a fresh ``tmp_<run_id>_*`` directory in
+      ``artifacts/<kind>/<env_name>/``, for runs that upload their model and delete
+      the local copy afterwards with `remove_temporary_ckpt`.
+
+    Parameters
+    ----------
+    kind : str
+        What is saved, e.g. ``"models"`` (RL agents), ``"pretrain"``, ``"encoder"``.
+    env_name : str or None
+        Environment or dataset name, ``"default"`` if None.
+    logger : DummyLogger, optional
+        Logger of the run, its run id names the directory, see `run_id`.
+    ckpt_path : str, optional
+        Explicit local path or ``wandb:`` artifact, which overrides the default.
+    temporary : bool, optional
+        Make a temporary directory. Ignored if ``ckpt_path`` is given.
+
+    Returns
+    -------
+    str
+        The checkpoint directory.
+    """
+    if ckpt_path:
+        return restore_remote(ckpt_path) if ckpt_path.startswith("wandb:") else ckpt_path
+    base = os.path.join(ARTIFACTS_DIR, kind, _clean_name(env_name))
+    if temporary:
+        os.makedirs(base, exist_ok=True)
+        return tempfile.mkdtemp(prefix=f"{TEMP_PREFIX}{run_id(logger)}_", dir=base)
+    return os.path.join(base, run_id(logger))
+
+
+def remove_temporary_ckpt(path: str) -> bool:
+    """Delete a checkpoint directory made by `run_ckpt_path` with ``temporary=True``.
+
+    Other directories are left alone, so this is safe to call on any checkpoint path.
+
+    Parameters
+    ----------
+    path : str
+        Checkpoint directory.
+
+    Returns
+    -------
+    bool
+        Whether the directory was deleted.
+    """
+    if not os.path.basename(os.path.normpath(path)).startswith(TEMP_PREFIX):
+        return False
+    shutil.rmtree(path, ignore_errors=True)
+    return True
+
+
+def model_artifact_name(kind: str, env_name: str | None, logger=None, tag: str = "best") -> str:
+    """Name of a run's model artifact, unique per run.
+
+    A fixed name like ``"best"`` would make every run a version of one collection, so
+    that ``collection:latest`` could be another run's model.
+
+    Parameters
+    ----------
+    kind : str
+        As in `run_ckpt_path`. ``"models"`` is left out of the name, which keeps the
+        names of RTRRL's earlier artifacts.
+    env_name : str or None
+        Environment or dataset name.
+    logger : DummyLogger, optional
+        Logger of the run, see `run_id`.
+    tag : str, optional
+        Which checkpoint, e.g. ``"best"`` or ``"last"``.
+
+    Returns
+    -------
+    str
+        ``<env>_<tag>_<run_id>``, prefixed with ``<kind>-`` unless kind is ``"models"``.
+    """
+    name = f"{_clean_name(env_name)}_{tag}_{run_id(logger)}"
+    return name if kind == "models" else f"{kind}-{name}"
 
 
 def restore_config(path: str) -> dict:
