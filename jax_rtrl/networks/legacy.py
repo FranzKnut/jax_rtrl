@@ -152,12 +152,17 @@ def _ppo_ensemble_config(hparams: dict) -> ActorCriticConfig:
     use_cnn = policy.use_cnn
     policy = replace(policy, use_cnn=False)
     rnn = hparams.get("rnn_config")
+    critic = (
+        replace(_policy_config(hparams["critic_config"]), use_cnn=False)
+        if hparams.get("separate_critic")
+        else policy
+    )
     return ActorCriticConfig(
         rnn_config=None if rnn is None else RNNEnsembleConfig.from_dict(rnn),
         use_cnn=use_cnn,
         cnn_config=policy.cnn_config,
         policy_config=policy,
-        critic_config=replace(policy, out_dist="Deterministic"),
+        critic_config=replace(critic, out_dist="Deterministic"),
     )
 
 
