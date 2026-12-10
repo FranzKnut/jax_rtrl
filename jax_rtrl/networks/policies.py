@@ -215,6 +215,33 @@ def _from_legacy_dict(config_dict: dict) -> "PolicyConfig":
     return PolicyConfig.from_dict(config_dict)
 
 
+def _critic_is_bare_ensemble(ckpt_path: str) -> bool:
+    """Check whether the saved critic is a bare `RNNEnsemble` instead of a `PolicyRNN`.
+
+    Parameters
+    ----------
+    ckpt_path : str
+        Path to the checkpoint directory.
+
+    Returns
+    -------
+    bool
+        True if the critic's params have no `rnn` level, False otherwise or if unknown.
+    """
+    meta = jax_rtrl.util.checkpointing.checkpoint_tree_metadata(ckpt_path)
+    if (
+        isinstance(meta, (list, tuple))
+        and len(meta) == 2
+        and isinstance(meta[1], dict)
+        and set(meta[1]) == {"omega", "reg_strength", "theta_ref"}
+    ):
+        meta = meta[0]  # (params, cons_state)
+    if not isinstance(meta, (list, tuple)) or not meta:
+        return False
+    critic_params = meta[-1].get("params", {}) if isinstance(meta[-1], dict) else {}
+    return bool(critic_params) and "rnn" not in critic_params
+
+
 def restore_policy_from_ckpt(
     ckpt_path: str, a_dim: int, return_cons_state: bool = False, **inputs
 ):
@@ -272,7 +299,11 @@ def restore_policy_from_ckpt(
 
     if config_dict.get("train_critic", False):
         critic_config = _from_legacy_dict(config_dict.get("critic_config", {}))
-        critic = PolicyRNN(a_dim=1, config=critic_config)
+        if _critic_is_bare_ensemble(ckpt_path):
+            # RTR-IIL pretraining saves the critic as a bare RNNEnsemble (no "rnn" level)
+            critic = RNNEnsemble(critic_config, out_size=1, name="critic")
+        else:
+            critic = PolicyRNN(a_dim=1, config=critic_config)
         # The critic sees the policy input plus the action taken
         init_x = inputs.get("x")
         if config_dict.get("train_critic") == "Q":

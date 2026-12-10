@@ -8,6 +8,7 @@ import numpy as np
 from orbax import checkpoint
 
 from jax_rtrl.models.consolidation import WeightConsolidationState, init_weight_consolidation_state
+from jax_rtrl.models.seq_models import RNNEnsemble
 from jax_rtrl.networks.policies import PolicyConfig, PolicyRNN, restore_policy_from_ckpt
 from jax_rtrl.util.checkpointing import restore_params, save_config
 
@@ -73,3 +74,24 @@ def test_restore_params_without_target_uses_current_sharding(tmp_path):
 
     np.testing.assert_array_equal(restored["weight"], params["weight"])
     assert jax.local_devices()[0] in restored["weight"].devices()
+
+
+def test_restore_bare_ensemble_critic(tmp_path):
+    """RTR-IIL pretraining saves the critic as a bare RNNEnsemble without the `rnn` level."""
+    policy_params = _init(A_DIM, X, 1)
+    critic = RNNEnsemble(PolicyConfig(), out_size=1)
+    critic_params = critic.init(jax.random.PRNGKey(2), None, x=jnp.zeros(X.shape[0] + A_DIM))
+    assert "rnn" not in critic_params["params"]
+    params = (policy_params, critic_params)
+    hparams = {
+        "policy_config": PolicyConfig().to_dict(),
+        "critic_config": PolicyConfig().to_dict(),
+        "train_critic": "Q",
+    }
+    _save(str(tmp_path), params, hparams)
+
+    policy, critic = restore_policy_from_ckpt(str(tmp_path), A_DIM, x=X)
+
+    assert isinstance(critic, RNNEnsemble)
+    for restored, saved in [(policy, policy_params), (critic, critic_params)]:
+        jax.tree.map(np.testing.assert_array_equal, restored.variables, saved)
