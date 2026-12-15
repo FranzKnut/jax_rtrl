@@ -135,11 +135,9 @@ class ConvDecoder(nn.Module):
     def __call__(self, x):
         """Decode Image from latent vector."""
         # initial img shape depends on number of layers
-        xy_shape = np.array(self.img_shape[:2]) / self.config.get_strides()
-        if any(xy_shape != xy_shape.astype(int)):
-            raise ValueError(
-                "The img_shape must be divisible by sum of strides of the decoding layers."
-            )
+        xy_shape = np.ceil(
+            np.array(self.img_shape[:2]) / self.config.get_strides()
+        ).astype(int)
 
         x = nn.Dense(features=int(xy_shape.prod()))(x)
         x = nn.relu(x)
@@ -158,6 +156,7 @@ class ConvDecoder(nn.Module):
                 x = _pool_fn(x, window_shape=l_conf.pool_size)
 
         x = nn.ConvTranspose(features=self.img_shape[-1], kernel_size=(3, 3))(x)
+        x = x[..., : self.img_shape[0], : self.img_shape[1], :]
         if self.output_fn == "tanh":
             x = nn.tanh(x)
         elif self.output_fn == "sigmoid":
