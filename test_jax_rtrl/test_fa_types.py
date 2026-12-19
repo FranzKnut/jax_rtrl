@@ -41,6 +41,31 @@ class TestFAMultiLayerRNNTypes(unittest.TestCase):
         self.assertEqual(variables["falign"]["B1"].shape, (7, 5))
         self.assertEqual(variables["falign"]["B2"].shape, (6, 5))
 
+    def test_mlp_cells_are_nonlinear(self):
+        """Protects against stacked MLP cells skipping the activation, which makes them linear."""
+        y = jnp.arange(4.0)
+        for activate_output in (True, False):
+            model = FAMultiLayerRNN(
+                sizes=self.sizes,
+                rnn_cls=MLPCell,
+                rnn_kwargs={"activate_output": activate_output},
+            )
+            variables = model.init(jax.random.PRNGKey(0), None, self.x)
+            carry = model.apply(
+                variables,
+                jax.random.PRNGKey(1),
+                self.x.shape,
+                method=model.initialize_carry,
+            )
+
+            def f(x):
+                return model.apply(variables, carry, x)[1]
+
+            # Vanishes iff f is affine
+            second_difference = f(self.x + y) - f(self.x) - f(y) + f(0 * y)
+            is_affine = bool(jnp.allclose(second_difference, 0.0, atol=1e-5))
+            self.assertEqual(is_affine, not activate_output)
+
     def test_unknown_fa_type_raises(self):
         model = FAMultiLayerRNN(sizes=self.sizes, rnn_cls=MLPCell, fa_type="invalid")
         with self.assertRaisesRegex(ValueError, "unknown fa_type: invalid"):

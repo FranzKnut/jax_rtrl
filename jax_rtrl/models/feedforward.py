@@ -142,10 +142,24 @@ class MLP(nn.Module):
 
 
 class MLPCell(nn.RNNCellBase):
-    """Wrapper to use Single-Layer-Perceptron as RNN cell."""
+    """
+    Wrapper to use Single-Layer-Perceptron as RNN cell.
+
+    Attributes
+    ----------
+    num_units : int
+        Number of units.
+    activation_fn : Callable
+        Applied to the output.
+    activate_output : bool
+        False skips the activation, so stacked cells are linear. Until
+        2026-12-19 cells always were. To load an "mlp" model trained before
+        that, set ``rnn_kwargs={"activate_output": False}``.
+    """
 
     num_units: int
     activation_fn: Callable = jax.nn.silu
+    activate_output: bool = True
     f_align: bool = False
     kernel_init: nn.initializers.Initializer = nn.initializers.lecun_normal()
     norm: str | None = None  # 'layer' or 'batch'
@@ -164,6 +178,9 @@ class MLPCell(nn.RNNCellBase):
     def __call__(self, carry, x, training: bool = True):
         """Call MLP cell."""
         out = self.mlp(x, training=training)
+        # MLP doesn't activate its last layer, here the only one
+        if self.activate_output:
+            out = self.activation_fn(out)
         return carry, out
 
     def initialize_carry(self, rng, input_shape):
