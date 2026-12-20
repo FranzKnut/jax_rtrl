@@ -49,10 +49,29 @@ def lrc_ode(params, h, x, use_symmetric=False):
 
 
 class LRCCell(ODECell):
-    """LRC cell."""
+    """LRC cell.
+
+    Attributes
+    ----------
+    ode_type : {"lrc"}
+        Type of ODE.
+    use_symmetric : bool
+        Use the symmetric elastance.
+    sigma_in_init : float or None
+        If given, every input slope ``sigma_in`` starts at this value instead of
+        uniform in [-lim, lim]. The default init keeps ``|sigma_in|`` near
+        0.18, so the input sigmoids are almost flat and the cell barely
+        responds to its input. 4.0 makes them steep enough to pass the input on.
+    v_l_init : float or None
+        If given, every leak potential ``v_l`` starts at this value instead of
+        uniform in [-lim, lim]. ``v_l`` scales the whole input path of the ODE,
+        so a small value also blocks the input. 1.0 lets it through.
+    """
 
     ode_type: Literal["lrc"] = "lrc"
     use_symmetric: bool = False
+    sigma_in_init: float | None = None
+    v_l_init: float | None = None
 
     def _make_params(self, x):
         # Define params
@@ -62,7 +81,7 @@ class LRCCell(ODECell):
 
         # Sensory parameters
         self.param("mu_in", symmetric_uniform_init(lim), input_size)
-        self.param("sigma_in", symmetric_uniform_init(lim), input_size)
+        self.param("sigma_in", self._init_or(self.sigma_in_init, lim), input_size)
         self.param("w_in", symmetric_uniform_init(lim), sensory_shape)
         self.param("h_in", symmetric_uniform_init(lim), sensory_shape)
 
@@ -73,7 +92,7 @@ class LRCCell(ODECell):
         self.param("h", symmetric_uniform_init(lim), self.num_units)
 
         # Leak parameters
-        self.param("v_l", symmetric_uniform_init(lim), self.num_units)
+        self.param("v_l", self._init_or(self.v_l_init, lim), self.num_units)
         self.param("g_l", symmetric_uniform_init(lim), self.num_units)
 
         # Eslastance parameters
@@ -83,6 +102,26 @@ class LRCCell(ODECell):
             self.param("s_e", symmetric_uniform_init(lim), self.num_units)
 
         super()._make_params(x)
+
+    @staticmethod
+    def _init_or(value, lim):
+        """Return a constant init for ``value``, else uniform in [-lim, lim].
+
+        Parameters
+        ----------
+        value : float or None
+            Constant start value, or None for the uniform default.
+        lim : float
+            Bound of the uniform default.
+
+        Returns
+        -------
+        callable
+            Flax initializer.
+        """
+        if value is None:
+            return symmetric_uniform_init(lim)
+        return nn.initializers.constant(value)
 
     def _f(self, h, x):  # noqa
         """Compute euler integration step or CTRNN ODE."""

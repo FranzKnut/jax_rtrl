@@ -79,5 +79,33 @@ class TestLRCGradients(unittest.TestCase):
             )
 
 
+class TestLRCInit(unittest.TestCase):
+    def test_input_init_option(self):
+        """sigma_in_init and v_l_init set those params and make the cell respond to its input."""
+        import jax.numpy as jnp
+
+        from jax_rtrl.models.cells.lrc import LRCCell
+
+        x = jax.random.normal(jax.random.PRNGKey(0), (8,))
+        sensitivity = {}
+        for name, kwargs in {
+            "default": {},
+            "init_fix": {"sigma_in_init": 4.0, "v_l_init": 1.0},
+        }.items():
+            cell = LRCCell(num_units=32, **kwargs)
+            variables = cell.init(jax.random.PRNGKey(1), None, x)
+            h0 = jnp.zeros(32)
+            params = variables["params"]
+            if kwargs:
+                self.assertTrue(jnp.all(params["sigma_in"] == 4.0))
+                self.assertTrue(jnp.all(params["v_l"] == 1.0))
+            else:
+                lim = jnp.sqrt(1 / 32)
+                self.assertTrue(jnp.all(jnp.abs(params["sigma_in"]) <= lim))
+            jac = jax.jacobian(lambda x: cell.apply(variables, h0, x)[1])(x)
+            sensitivity[name] = float(jnp.abs(jac).mean())
+        self.assertGreater(sensitivity["init_fix"], 10 * sensitivity["default"])
+
+
 if __name__ == "__main__":
     unittest.main()
