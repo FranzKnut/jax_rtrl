@@ -276,6 +276,42 @@ def update_omega(state: WeightConsolidationState, dL_dtheta, dtheta_dt):
     )
 
 
+def fisher_diagonal(log_prob, params, samples, chunk_size: int = 64):
+    """
+    Estimate the diagonal Fisher information as the mean squared per-sample gradient.
+
+    Parameters
+    ----------
+    log_prob : Callable
+        Maps params and one sample to a scalar log-probability.
+    params : PyTree
+        Params to evaluate the Fisher information at.
+    samples : PyTree
+        Samples stacked along the first axis of every leaf.
+    chunk_size : int
+        Samples to differentiate in parallel; a remainder is dropped.
+
+    Returns
+    -------
+    PyTree
+        Fisher estimate, structured like ``params``.
+    """
+    n = jax.tree.leaves(samples)[0].shape[0]
+    chunk_size = min(chunk_size, n)
+    n_chunks = n // chunk_size
+    chunks = jax.tree.map(
+        lambda x: x[: n_chunks * chunk_size].reshape(n_chunks, chunk_size, *x.shape[1:]),
+        samples,
+    )
+
+    def _add_chunk(total, chunk):
+        grads = jax.vmap(jax.grad(log_prob), in_axes=(None, 0))(params, chunk)
+        return jax.tree.map(lambda t, g: t + (g**2).sum(axis=0), total, grads), None
+
+    total, _ = jax.lax.scan(_add_chunk, zeros_like_tree(params), chunks)
+    return jax.tree.map(lambda t: t / (n_chunks * chunk_size), total)
+
+
 @jax.jit
 def consolidate_fisher(
     state: WeightConsolidationState, new_theta, decay: float, num_steps: int = 1
