@@ -77,22 +77,61 @@ class WeightConsolidation(object):
         return init_weight_consolidation_state(theta)
 
     def step(
-        self, state, dL_dtheta: jax.Array, dtheta_dt: jax.Array
+        self, state, dL_dtheta=None, dtheta_dt=None, fisher=None
     ) -> WeightConsolidationState:
-        """Update the consolidation state with new parameters and gradients."""
+        """
+        Accumulate importance in ``omega``; `episode` turns it into strengths.
+
+        Parameters
+        ----------
+        state : WeightConsolidationState
+            Current consolidation state.
+        dL_dtheta, dtheta_dt : PyTree, optional
+            Gradient of the objective and the applied update, used by SI.
+        fisher : PyTree, optional
+            Diagonal Fisher estimate, required by EWC: the mean over samples of the
+            squared gradient of the policy's log-probability, not the squared mean.
+
+        Returns
+        -------
+        WeightConsolidationState
+            State with updated ``omega``.
+        """
         if self.config.cons_type == "ewc":
-            return update_fisher_information(state, dL_dtheta, self.config.decay)
+            if fisher is None:
+                raise ValueError("EWC needs `fisher`, the mean of squared per-sample gradients.")
+            return state.replace(omega=jax.tree.map(jnp.add, state.omega, fisher))
         elif self.config.cons_type == "si":
             return update_omega(state, dL_dtheta, dtheta_dt)
         elif self.config.cons_type is not None:
             raise ValueError(f"Unknown consolidation type: {self.config.cons_type}")
 
-    def episode(self, state, new_theta: jax.Array) -> WeightConsolidationState:
-        """Update the reference parameters at the end of an episode."""
+    def episode(
+        self, state, new_theta: jax.Array, num_steps: int = 1
+    ) -> WeightConsolidationState:
+        """
+        Consolidate: decay the strengths once, add the importance, move the reference.
+
+        Parameters
+        ----------
+        state : WeightConsolidationState
+            Current consolidation state.
+        new_theta : PyTree
+            New reference parameters.
+        num_steps : int
+            Calls of `step` since the last consolidation. EWC averages over them.
+
+        Returns
+        -------
+        WeightConsolidationState
+            State with new strengths and reference, and ``omega`` reset.
+        """
         if self.config.cons_type == "si":
             return update_reg_strength(
                 state, new_theta, self.config.decay, reset_omega=True
             )
+        elif self.config.cons_type == "ewc":
+            return consolidate_fisher(state, new_theta, self.config.decay, num_steps)
         else:
             return self.set_theta_ref(state, new_theta)
 
@@ -238,32 +277,34 @@ def update_omega(state: WeightConsolidationState, dL_dtheta, dtheta_dt):
 
 
 @jax.jit
-def update_fisher_information(state: WeightConsolidationState, dL_dtheta, decay: float):
-    """Update the approximation of the Fisher Information Matrix for online elastic weight consolidation.
-
-    Args:
-        state: The current consolidation state.
-        dL_dtheta: The gradient of the loss with respect to the parameter.
-        dtheta_dt: The update that was applied to the parameter.
-
-    Note:
-        This function approximates the Fisher Information Matrix using the
-        relationship between gradients and parameter updates. For online learning,
-        we use exponential moving average to adapt to distribution changes.
+def consolidate_fisher(
+    state: WeightConsolidationState, new_theta, decay: float, num_steps: int = 1
+):
     """
+    Consolidate for online EWC (Schwarz et al., 2018).
 
-    # Online Synaptic Intelligence approximation
-    def _update_fi(old_strength, grad):
-        # Compute importance as interaction between gradient and parameter change
-        new_importance = grad**2
-        # if use_abs:
-        #     new_importance = jax.tree.map(jnp.abs, new_importance)
-        # Use exponential moving average for online adaptation
-        return decay * old_strength + new_importance
-        # return new_importance + old_omega
+    Parameters
+    ----------
+    state : WeightConsolidationState
+        State with the Fisher estimates of the last steps summed up in ``omega``.
+    new_theta : PyTree
+        New reference parameters.
+    decay : float
+        Factor on the old strengths.
+    num_steps : int
+        Number of estimates in ``omega``.
 
+    Returns
+    -------
+    WeightConsolidationState
+        State with ``reg_strength = decay * reg_strength + omega / num_steps``.
+    """
     return state.replace(
-        reg_strength=jax.tree.map(_update_fi, state.reg_strength, dL_dtheta)
+        omega=zeros_like_tree(state.omega),
+        reg_strength=jax.tree.map(
+            lambda f, o: decay * f + o / num_steps, state.reg_strength, state.omega
+        ),
+        theta_ref=new_theta,
     )
 
 
