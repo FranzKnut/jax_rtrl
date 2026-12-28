@@ -290,7 +290,8 @@ class RNNActorCritic(nn.RNNCellBase):
             encoded = self._skip(encoded, obs)
         encoded, (combined_dist, dists) = self.actor(pi_state, encoded, training, img)
         if sample_act:
-            greedy_action = dists.mode()
+            # Mode of the combined distribution, which is what gets sampled
+            greedy_action = jnp.broadcast_to(combined_dist.mode(), dists.mode().shape)
             if not training:
                 action = greedy_action
             else:
