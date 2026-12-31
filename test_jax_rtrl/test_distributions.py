@@ -98,6 +98,14 @@ class TestDistributionHeads(unittest.TestCase):
         monte_carlo = dist.distribution.entropy() + jnp.mean(log_det, axis=0)
         np.testing.assert_allclose(dist.entropy(), monte_carlo, atol=0.02)
 
+    def test_normal_tanh_applies_loc_bounds(self):
+        """Protects against NormalTanh silently ignoring loc_bounds, which lets the mean saturate."""
+        x = jnp.full((1, 2 * OUT_SIZE), 50.0)
+        bounded = distributions.NormalTanh.from_params(x, OUT_SIZE, loc_bounds=2.0)
+        np.testing.assert_allclose(bounded.mode(), np.tanh(2.0), rtol=1e-5)
+        unbounded = distributions.NormalTanh.from_params(x, OUT_SIZE)
+        np.testing.assert_allclose(unbounded.mode(), 1.0)
+
 
 class TestDiscreteHeads(unittest.TestCase):
     """Unimix, tuple event shapes and KL for Categorical and Bernoulli."""

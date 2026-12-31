@@ -167,8 +167,15 @@ class LogStddevNormal(LocScaleHead, distrax.LogStddevNormal):
 
 
 class NormalTanh(LocScaleHead, distrax.Transformed):
-    """A Normal distribution followed by a Tanh transformation."""
-    
+    """
+    A Normal distribution followed by a Tanh transformation.
+
+    Notes
+    -----
+    `loc_bounds` applies to the location before the tanh. It keeps the mean out of
+    the tanh's flat ends, e.g. `loc_bounds=2.0` limits the mode to +-0.964.
+    """
+
     eps: float = 1e-6  # Small constant to avoid numerical issues
     num_quadrature_points: int = 32  # Gauss-Hermite nodes for the entropy
 
@@ -219,10 +226,6 @@ class NormalTanh(LocScaleHead, distrax.Transformed):
         value = jnp.clip(value, -1 + self.eps, 1 - self.eps)  # Clip to avoid numerical issues
         return super().log_prob(value)
 
-    @classmethod
-    def _bound_loc(cls, loc, loc_bounds):
-        return loc  # Tanh already bounds the location
-
 
 class Beta(DistributionHead, distrax.Beta):
     """Beta distribution head on [0, 1]."""
@@ -255,6 +258,7 @@ class Scaled(DistributionHead, distrax.Transformed):
     """
 
     base: type[DistributionHead]
+    bound_base_loc: bool = True  # Also squash the base's location into the bounds
 
     def __init__(self, distribution, shift, factor):
         super().__init__(distribution, distrax.ScalarAffine(shift, factor))
@@ -271,7 +275,8 @@ class Scaled(DistributionHead, distrax.Transformed):
     @classmethod
     def from_params(cls, x, out_size, loc_bounds=None, learned_bounds=None, **cfg):
         """Build the base distribution and scale it to the bounds."""
-        dist = cls.base.from_params(x, out_size, loc_bounds=loc_bounds, **cfg)
+        base_bounds = loc_bounds if cls.bound_base_loc else None
+        dist = cls.base.from_params(x, out_size, loc_bounds=base_bounds, **cfg)
         bounds = loc_bounds if loc_bounds is not None else learned_bounds
         assert bounds is not None, f"{cls.__name__} needs loc_bounds"
         shift, factor = cls._shift_factor(*_as_bounds(bounds))
@@ -310,6 +315,7 @@ class ScaledNormalTanh(Scaled):
     """NormalTanh distribution scaled from [-1, 1] to the bounds."""
 
     base = NormalTanh
+    bound_base_loc = False  # Bounds are for the output, after the tanh
 
     @staticmethod
     def _shift_factor(low, high):
